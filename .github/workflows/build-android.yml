@@ -1,0 +1,178 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    tags: ["v*-android"]
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: "true"
+
+jobs:
+  android:
+    name: Android APK (arm64 + armv7 + x64)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Align version
+        id: ver
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+            V="${V%-android}"
+          else
+            V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          node -e "const fs=require('fs');for(const p of ['src-tauri/tauri.conf.json','package.json']){const j=JSON.parse(fs.readFileSync(p));j.version=process.argv[1];fs.writeFileSync(p,JSON.stringify(j,null,2)+'\n')}" "$V"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK and NDK
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: android-apk
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Initialize and patch Android project
+        run: |
+          pnpm tauri android init --ci
+          node scripts/sync-android-icons.mjs
+          node scripts/patch-android.mjs
+
+      - name: Build release APKs
+        run: pnpm tauri android build --apk --split-per-abi --target aarch64 armv7 x86_64
+
+      - name: Sign APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          KS="$RUNNER_TEMP/release.keystore"
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            ALIAS="${KEY_ALIAS}"
+            SPASS="${STORE_PASSWORD}"
+            KPASS="${KEY_PASSWORD}"
+          else
+            ALIAS="hghub"
+            SPASS="hghub123456"
+            KPASS="hghub123456"
+            keytool -genkeypair -v \
+              -keystore "$KS" \
+              -alias "$ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$SPASS" \
+              -keypass "$KPASS" \
+              -dname "CN=HGhub, OU=Mobile, O=HGhub, L=Shanghai, S=Shanghai, C=CN"
+          fi
+          BT="$(ls "$ANDROID_SDK_ROOT/build-tools" | sort -V | tail -1)"
+          ZIPALIGN="$ANDROID_SDK_ROOT/build-tools/$BT/zipalign"
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BT/apksigner"
+          mkdir -p artifacts
+          found=0
+          for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
+            abi="$(basename "$(dirname "$(dirname "$f")")")"
+            aligned="$RUNNER_TEMP/aligned_${abi}.apk"
+            out="artifacts/HGhub_${VERSION}_${abi}.apk"
+            "$ZIPALIGN" -p -f 4 "$f" "$aligned"
+            "$APKSIGNER" sign \
+              --ks "$KS" \
+              --ks-key-alias "$ALIAS" \
+              --ks-pass "pass:$SPASS" \
+              --key-pass "pass:$KPASS" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --v4-signing-enabled false \
+              --out "$out" "$aligned"
+            "$APKSIGNER" verify --print-certs "$out" | head -3
+            found=$((found+1))
+          done
+          rm -f "$KS" "$RUNNER_TEMP"/aligned_*.apk
+          if [ "$found" -eq 0 ]; then
+            echo "::error::No release APK found"
+            exit 1
+          fi
+          ls -lh artifacts
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: HGhub-Android-APK
+          path: artifacts/*.apk
+          if-no-files-found: error
+
+      - name: Publish Android GitHub Release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          TAG="v${V}-android"
+          NOTES="## HGhub Android 正式版 (v${V})
+
+          ### 安装包选择说明
+          - **普通安卓手机 / 平板（推荐，99% 机型适用）**：下载 \`HGhub_${V}_arm64-v8a.apk\`
+          - **老旧 32 位安卓设备**：下载 \`HGhub_${V}_armeabi-v7a.apk\`
+          - **电脑安卓模拟器（x86_64）**：下载 \`HGhub_${V}_x86_64.apk\`
+
+          ### 安卓端增强特性
+          - 原生横竖屏切换 + 全屏自动隐藏系统状态栏与导航手势条（沉浸刘海/挖孔屏铺满）
+          - 安卓系统侧滑/物理返回键多级返回支持
+          - 双指自由缩放、长按 2.0x 倍速与上滑锁定、横滑定位进度
+          - HLS 分片与密钥缓存、多线路自动测速切换"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.apk --clobber
+            gh release edit "$TAG" --title "HGhub v${V} Android 正式版" --notes "$NOTES" --prerelease=false --latest
+          else
+            gh release create "$TAG" artifacts/*.apk \
+              --title "HGhub v${V} Android 正式版" \
+              --notes "$NOTES" \
+              --latest
+          fi
