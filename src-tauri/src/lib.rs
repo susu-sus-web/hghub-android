@@ -1,4 +1,5 @@
 mod api;
+mod download;
 mod lines;
 mod logging;
 #[cfg(target_os = "macos")]
@@ -146,6 +147,7 @@ pub fn run() {
             api::check_update,
             api::open_url,
             api::set_orientation,
+            download::download_video,
             api::api_login,
             api::api_register,
             api::api_logout,

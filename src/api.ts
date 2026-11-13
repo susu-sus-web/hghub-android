@@ -115,6 +115,8 @@ export const api = {
   /* 更新检查：对比 GitHub Release 的 tag */
   checkUpdate: () => call<UpdateInfo>("check_update"),
   openUrl: (url: string) => call<void>("open_url", { url }),
+  downloadVideo: (url: string, title: string) =>
+    call<{ ok: boolean; mode: string; path?: string; fileName: string }>("download_video", { url, title }),
 };
 
 /* ── 更新检查 ───────────────────────────────────────────── */

@@ -61,7 +61,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -78,7 +78,7 @@ jobs:
           node scripts/patch-android.mjs
 
       - name: Build release APKs
-        run: pnpm tauri android build --apk --split-per-abi --target aarch64 armv7 x86_64
+        run: pnpm tauri android build --apk --split-per-abi --target aarch64
 
       - name: Sign APKs
         env:
@@ -158,14 +158,13 @@ jobs:
 
           ### 安装包选择说明
           - **普通安卓手机 / 平板（推荐，99% 机型适用）**：下载 \`HGhub_${V}_arm64-v8a.apk\`
-          - **老旧 32 位安卓设备**：下载 \`HGhub_${V}_armeabi-v7a.apk\`
           - **电脑安卓模拟器（x86_64）**：下载 \`HGhub_${V}_x86_64.apk\`
 
           ### 安卓端增强特性
-          - 原生横竖屏切换 + 全屏自动隐藏系统状态栏与导航手势条（沉浸刘海/挖孔屏铺满）
-          - 安卓系统侧滑/物理返回键多级返回支持
-          - 双指自由缩放、长按 2.0x 倍速与上滑锁定、横滑定位进度
-          - HLS 分片与密钥缓存、多线路自动测速切换"
+          - **一键解密保存至 Google Drive**：播放页右侧内置「存云盘」按钮，自动并发拉取 HLS 分片并完成 AES-128 解密合并，直接拉起系统面板存入 Google Drive（不留手机本地垃圾缓存）
+          - **原生横竖屏切换 + 沉浸全屏**：横屏视频一键旋转，自动隐藏系统状态栏与手势导航条，挖孔屏铺满
+          - **安卓系统返回键多级联动**：全屏 → 弹层 → 页面栈 → 首页 → 退出应用
+          - **丰富触控手势与线路测速**：双指缩放、长按 2.0x 倍速与上滑锁定、横滑预览、多线路自动测速切换"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" artifacts/*.apk --clobber

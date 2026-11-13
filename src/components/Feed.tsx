@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { api, cover, fmt, fmtTime, isMobile } from "../api";
 import type { Detail, Episode, Post, VideoCard } from "../types";
 import { useStore } from "../store";
@@ -10,7 +11,7 @@ import PlaybackLock from "./PlaybackLock";
 import { ArticlePanel, CommentsPanel, EpisodesPanel } from "./Panels";
 import { setBackHandler } from "../back";
 import {
-  IBack, IBoltF, IChevR, IChevronDown, IChevronUp, IClose, ICommentF, ICompress, IExpand, IFileText, IHeart, IHeartF,
+  IBack, IBoltF, IChevR, IChevronDown, IChevronUp, IClose, ICommentF, ICompress, IDownload, IExpand, IFileText, IHeart, IHeartF,
   ILink, IList, ILockF, IPauseF, IPlayF, ISearch, IStar, IStarF, IVol, IVolMute,
 } from "../icons";
 
@@ -195,6 +196,64 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
   const shareLink = () => {
     const u = kind === "post" ? (posts[curId]?.video_url || meta.title) : `https://huangguoai.com/video/${curId}/`;
     navigator.clipboard?.writeText(u).then(() => toast("链接已复制", "ok")).catch(() => {});
+  };
+
+  const [dlPct, setDlPct] = useState<number | null>(null);
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    listen<{ pct: number }>("download-progress", (ev) => {
+      if (!disposed && typeof ev.payload?.pct === "number") {
+        setDlPct(ev.payload.pct);
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  const saveToCloud = async () => {
+    if (dlPct !== null) {
+      toast("正在下载合并中，请稍候", "info");
+      return;
+    }
+    if (!curId) return;
+    try {
+      setDlPct(0);
+      let targetUrl = kind === "post" ? (post?.video_url || "") : playUrl;
+      if (!targetUrl && kind === "video") {
+        const info = await api.play(curId, curEp);
+        targetUrl = info?.video_url || "";
+        if (targetUrl) {
+          setPlayUrls((m) => ({ ...m, [playKey]: targetUrl }));
+        }
+      }
+      if (!targetUrl) {
+        setDlPct(null);
+        toast("暂无可下载的视频流地址", "info");
+        return;
+      }
+      const baseTitle = meta.title || `HGhub_${curId}`;
+      const exportTitle = kind === "video" && episodes.length > 1
+        ? `${baseTitle}_第${curEp}集`
+        : baseTitle;
+      toast("正在拉取分片并解密合并...", "info");
+      const res = await api.downloadVideo(targetUrl, exportTitle);
+      setDlPct(null);
+      if (res.mode === "android_saf") {
+        toast("合并完成，请选择 Google Drive 保存", "ok");
+      } else {
+        toast(`已保存: ${res.fileName}`, "ok");
+      }
+    } catch (e) {
+      setDlPct(null);
+      toast((e as Error).message || "下载失败", "info");
+    }
   };
 
   /* 倍速：长按 / 锁定 → 2.0x，否则用基准倍速 */
@@ -1072,6 +1131,14 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     <IExpand size={26} className="hg-ink hg-ov-shadow" />
                     <span className="text-[10.5px] hg-ink-2 hg-ov-shadow">全屏</span>
                   </button>
+                  {hasVideo && (
+                    <button onClick={saveToCloud} className="flex flex-col items-center gap-1 pressable" aria-label="存云盘">
+                      <IDownload size={25} className={dlPct !== null ? "text-primary hg-ov-shadow" : "hg-ink hg-ov-shadow"} />
+                      <span className="text-[10.5px] hg-ink-2 hg-ov-shadow tabular-nums">
+                        {dlPct !== null ? `${dlPct}%` : "存云盘"}
+                      </span>
+                    </button>
+                  )}
                   <button onClick={shareLink} className="flex flex-col items-center gap-1 pressable" aria-label="分享">
                     <ILink size={25} className="hg-ink hg-ov-shadow" />
                     <span className="text-[10.5px] hg-ink-2 hg-ov-shadow">分享</span>
@@ -1116,6 +1183,15 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                       <span className="text-[10.5px] text-white/90">选集</span>
                     </button>
                   </>
+                )}
+
+                {hasVideo && (
+                  <button onClick={saveToCloud} className="flex flex-col items-center gap-1 pressable">
+                    <IDownload size={25} className={dlPct !== null ? "text-primary tsh" : "text-white tsh"} />
+                    <span className="text-[10.5px] text-white/90 tabular-nums">
+                      {dlPct !== null ? `${dlPct}%` : "下载"}
+                    </span>
+                  </button>
                 )}
 
                 <button onClick={shareLink} className="flex flex-col items-center gap-1 pressable">
