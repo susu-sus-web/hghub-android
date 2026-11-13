@@ -14,10 +14,11 @@ with tarfile.open(fileobj=buf, mode="w:gz") as tf:
 dist_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 server_b64 = base64.b64encode((root / "colab" / "server.py").read_bytes()).decode("ascii")
 
-code = f'''#@title 一键启动 HGhub 网页版（无需下载，直接在线观看）
-import base64, io, os, re, subprocess, sys, tarfile, time, urllib.request
+code = f'''import base64, io, os, re, subprocess, sys, tarfile, time, urllib.request
 from pathlib import Path
 
+subprocess.run(["pkill", "-f", "/content/hghub-web/server.py"], check=False)
+subprocess.run(["pkill", "-f", "cloudflared.*8765"], check=False)
 subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "aiohttp", "pycryptodome", "qrcode"])
 
 work = Path("/content/hghub-web")
@@ -26,7 +27,10 @@ dist_dir.mkdir(parents=True, exist_ok=True)
 
 dist_bytes = base64.b64decode("{dist_b64}")
 with tarfile.open(fileobj=io.BytesIO(dist_bytes), mode="r:gz") as tf:
-    tf.extractall(dist_dir)
+    try:
+        tf.extractall(dist_dir, filter="data")
+    except TypeError:
+        tf.extractall(dist_dir)
 
 (work / "server.py").write_bytes(base64.b64decode("{server_b64}"))
 
@@ -100,7 +104,7 @@ nb = {
         {
             "cell_type": "code",
             "execution_count": None,
-            "metadata": {},
+            "metadata": {"cellView": "form"},
             "outputs": [],
             "source": [line + "\n" for line in code.splitlines()],
         },

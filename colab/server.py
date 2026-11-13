@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 import re
@@ -210,47 +211,90 @@ async def fetch_bytes(url):
     headers = {
         "User-Agent": UA,
         "Referer": f"{STATE['base']}/",
-        "Origin": STATE["base"],
     }
-    async with session.get(url, headers=headers, allow_redirects=True) as resp:
-        if resp.status >= 400:
-            raise RuntimeError(f"HTTP {resp.status}")
-        ctype = resp.headers.get("Content-Type")
-        data = await resp.read()
-        return ctype, data
+    last_err = "network error"
+    for attempt in range(3):
+        try:
+            async with session.get(url, headers=headers, allow_redirects=True) as resp:
+                if resp.status >= 400:
+                    last_err = f"HTTP {resp.status}"
+                    if resp.status in (408, 425, 429) or resp.status >= 500:
+                        await asyncio.sleep(0.35 * (attempt + 1))
+                        continue
+                    raise RuntimeError(last_err)
+                ctype = resp.headers.get("Content-Type")
+                data = await resp.read()
+                return ctype, data
+        except RuntimeError:
+            raise
+        except Exception as e:
+            last_err = str(e)
+            if attempt < 2:
+                await asyncio.sleep(0.35 * (attempt + 1))
+                continue
+            raise RuntimeError(last_err)
+    raise RuntimeError(last_err)
 
 
-async def api_request(method, path, body=None):
+async def api_request(method, path, body=None, require_auth=False):
     session = await get_session()
     base = STATE["base"].rstrip("/")
-    url = f"{base}{path}"
+    token = STATE["tokens"].get(base)
+    if require_auth and not token:
+        raise RuntimeError("请先登录")
+    if body is not None:
+        encoded = base64.b64encode(json.dumps(body, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        ctype = "application/json"
+    else:
+        encoded = ""
+        ctype = ""
+    envelope = {
+        "method": method,
+        "path": path,
+        "body": encoded,
+        "content_type": ctype,
+    }
+    url = f"{base}/api/edge/request"
     headers = {
         "User-Agent": UA,
         "Accept": "application/json",
         "Referer": f"{base}/",
-        "Origin": base,
     }
-    token = STATE["tokens"].get(base)
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    kwargs = {"headers": headers, "allow_redirects": (method == "GET")}
-    if body is not None:
-        kwargs["json"] = body
-    async with session.request(method, url, **kwargs) as resp:
-        text = await resp.text()
-        if resp.status >= 400:
-            try:
-                j = json.loads(text)
-                msg = j.get("msg") or j.get("message") or ""
-            except Exception:
-                msg = ""
-            raise RuntimeError(f"HTTP {resp.status} {msg}".strip())
-        data = json.loads(text)
-        if isinstance(data, dict) and data.get("status") == 0 and data.get("msg"):
-            raise RuntimeError(str(data["msg"]))
-        if isinstance(data, dict) and "data" in data and len(data) <= 5 and ("status" in data or "req_time" in data):
-            return data["data"]
-        return data
+    can_retry = (method.upper() == "GET" and body is None) or (method.upper() == "POST" and path.endswith("/playback"))
+    attempts = 3 if can_retry else 1
+    last_err = "network error"
+    for attempt in range(attempts):
+        try:
+            async with session.post(url, headers=headers, json=envelope, allow_redirects=False) as resp:
+                text = await resp.text()
+                if resp.status in (401, 403):
+                    raise RuntimeError("401")
+                if resp.status >= 400:
+                    last_err = f"HTTP {resp.status}: {text[:160]}"
+                    if can_retry and (resp.status in (408, 425, 429) or resp.status >= 500) and attempt + 1 < attempts:
+                        await asyncio.sleep(0.35 * (attempt + 1))
+                        continue
+                    raise RuntimeError(last_err)
+                if not text.strip():
+                    return None
+                value = json.loads(text)
+                if value is None:
+                    return None
+                if isinstance(value, dict) and value.get("status") == 1:
+                    return value.get("data")
+                msg = value.get("msg") if isinstance(value, dict) else None
+                raise RuntimeError(str(msg) if msg else "接口返回失败")
+        except RuntimeError:
+            raise
+        except Exception as e:
+            last_err = str(e)
+            if can_retry and attempt + 1 < attempts:
+                await asyncio.sleep(0.35 * (attempt + 1))
+                continue
+            raise RuntimeError(last_err)
+    raise RuntimeError(last_err)
 
 
 def normalize_play_info(info):
@@ -352,8 +396,8 @@ async def handle_cmd(cmd, args):
             t0 = time.monotonic()
             try:
                 async with session.get(
-                    f"{str(u).rstrip('/')}/api/videos/feed?page=1&size=1",
-                    headers={"User-Agent": UA},
+                    f"{str(u).rstrip('/')}/",
+                    headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml"},
                     timeout=ClientTimeout(total=8),
                 ) as resp:
                     ms = int((time.monotonic() - t0) * 1000)
@@ -373,16 +417,25 @@ async def handle_cmd(cmd, args):
             STATE["users"][base] = res.get("user")
         return {"user": res.get("user") if isinstance(res, dict) else res}
     if cmd == "api_register":
-        res = await api_request("POST", "/api/account/registerByPassword", {
+        pw = args.get("password", "")
+        reg_body = {
             "username": args.get("username", ""),
-            "password": args.get("password", ""),
-            "email": args.get("email", ""),
-        })
+            "password": pw,
+            "confirm_password": pw,
+        }
+        email = str(args.get("email", "")).strip()
+        if email:
+            reg_body["email"] = email
+        res = await api_request("POST", "/api/account/registerByPassword", reg_body)
         if isinstance(res, dict) and res.get("token"):
             STATE["tokens"][base] = res["token"]
             STATE["users"][base] = res.get("user")
         return {"user": res.get("user") if isinstance(res, dict) else res}
     if cmd == "api_logout":
+        try:
+            await api_request("POST", "/api/account/logout")
+        except Exception:
+            pass
         STATE["tokens"].pop(base, None)
         STATE["users"].pop(base, None)
         return {"ok": True}
@@ -391,7 +444,7 @@ async def handle_cmd(cmd, args):
         STATE["users"][base] = u
         return u
     if cmd == "api_feed":
-        return await api_request("GET", f"/api/videos/feed?page={args.get('page', 1)}&size={args.get('size', 20)}")
+        return await api_request("GET", f"/api/videos?page={args.get('page', 1)}&size={args.get('size', 20)}")
     if cmd == "api_category":
         cate = urllib.parse.quote(str(args.get("cate", "")), safe="")
         return await api_request("GET", f"/api/videos/category/{cate}?page={args.get('page', 1)}&size={args.get('size', 20)}")
@@ -401,8 +454,8 @@ async def handle_cmd(cmd, args):
             kind = "hot"
         return await api_request("GET", f"/api/ranks/{kind}")
     if cmd == "api_search":
-        q = urllib.parse.quote(str(args.get("q", "")), safe="")
-        return await api_request("GET", f"/api/videos/search?q={q}&page={args.get('page', 1)}&size={args.get('size', 20)}")
+        q = urllib.parse.quote_plus(str(args.get("q", "")))
+        return await api_request("GET", f"/api/search?q={q}&page={args.get('page', 1)}&size={args.get('size', 20)}")
     if cmd == "api_posts":
         return await api_request("GET", f"/api/posts?page={args.get('page', 1)}&size={args.get('size', 20)}")
     if cmd == "api_post":
@@ -412,38 +465,51 @@ async def handle_cmd(cmd, args):
     if cmd == "api_play":
         vid = args.get("id")
         ep = args.get("ep", 1)
+        primary_err = None
         try:
             info = normalize_play_info(await api_request("POST", f"/api/videos/{vid}/episodes/{ep}/playback", {}))
             if isinstance(info, dict) and info.get("video_url"):
                 return info
-        except Exception:
+        except Exception as e:
+            primary_err = e
             info = None
-        legacy = normalize_play_info(await api_request("GET", f"/api/videos/{vid}/play?ep={ep}&page_texts=0"))
-        return legacy
+        try:
+            legacy = normalize_play_info(await api_request("GET", f"/api/videos/{vid}/play?ep={ep}&page_texts=0"))
+            if (isinstance(legacy, dict) and legacy.get("video_url")) or primary_err is not None:
+                return legacy
+            return info
+        except Exception:
+            if primary_err is not None:
+                raise primary_err
+            return info
     if cmd == "api_comments":
         return await api_request("GET", f"/api/videos/{args.get('id')}/comments?ep={args.get('ep', 1)}&page={args.get('page', 1)}&size={args.get('size', 20)}")
     if cmd == "api_comment_send":
-        body = {"ep": args.get("ep", 1), "content": args.get("text", "")}
-        if args.get("replyId") is not None:
-            body["reply_id"] = args["replyId"]
-        return await api_request("POST", f"/api/videos/{args.get('id')}/comments", body)
+        body = {"text": args.get("text", "")}
+        rid = args.get("replyId")
+        if isinstance(rid, int) and rid > 0:
+            body["reply_id"] = rid
+            path = f"/api/videos/{args.get('id')}/comments"
+        else:
+            path = f"/api/videos/{args.get('id')}/comments?ep={args.get('ep', 1)}"
+        return await api_request("POST", path, body, require_auth=True)
     if cmd == "api_post_comments":
         return await api_request("GET", f"/api/posts/{args.get('id')}/comments?page={args.get('page', 1)}&size={args.get('size', 20)}")
     if cmd == "api_like":
         m = "POST" if args.get("on") else "DELETE"
-        return await api_request(m, f"/api/videos/{args.get('id')}/like?ep={args.get('ep', 1)}")
+        return await api_request(m, f"/api/videos/{args.get('id')}/like?ep={args.get('ep', 1)}", require_auth=True)
     if cmd == "api_collect":
         m = "POST" if args.get("on") else "DELETE"
-        return await api_request(m, f"/api/videos/{args.get('id')}/collect")
+        return await api_request(m, f"/api/videos/{args.get('id')}/collect", require_auth=True)
     if cmd == "api_follow":
         m = "POST" if args.get("on") else "DELETE"
-        return await api_request(m, f"/api/authors/{args.get('uid')}/follow")
+        return await api_request(m, f"/api/users/{args.get('uid')}/follow", require_auth=True)
     if cmd == "api_post_like":
         m = "POST" if args.get("on") else "DELETE"
-        return await api_request(m, f"/api/posts/{args.get('id')}/like")
+        return await api_request(m, f"/api/posts/{args.get('id')}/like", require_auth=True)
     if cmd == "api_post_collect":
         m = "POST" if args.get("on") else "DELETE"
-        return await api_request(m, f"/api/posts/{args.get('id')}/collect")
+        return await api_request(m, f"/api/posts/{args.get('id')}/collect", require_auth=True)
     raise RuntimeError(f"未知命令: {cmd}")
 
 
