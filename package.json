@@ -20,6 +20,8 @@
     "android:build": "tauri android build"
   },
   "dependencies": {
+    "@netlify/blobs": "^11.1.9",
+    "@netlify/functions": "^6.1.1",
     "@tauri-apps/api": "^2.12.4",
     "clsx": "2.1.1",
     "dompurify": "3.4.17",

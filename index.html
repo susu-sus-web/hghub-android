@@ -8,6 +8,43 @@
     <meta name="theme-color" content="#1a1a1a" />
     <title>HGhub · 黄果短剧</title>
     <script>
+      if (!window.__TAURI_INTERNALS__) {
+        window.__HG_WEB_PROXY__ = true;
+        var _cbId = 1;
+        var _cbs = {};
+        window.__TAURI_INTERNALS__ = {
+          metadata: {
+            currentWindow: { label: "main" },
+            currentWebview: { label: "main" }
+          },
+          transformCallback: function(cb) {
+            var id = _cbId++;
+            _cbs[id] = cb;
+            return id;
+          },
+          unregisterCallback: function(id) {
+            delete _cbs[id];
+          },
+          convertFileSrc: function(p) { return p; },
+          invoke: function(cmd, args) {
+            if (cmd && cmd.indexOf("plugin:") === 0) {
+              if (cmd === "plugin:event|listen") return Promise.resolve(0);
+              if (cmd === "plugin:event|unlisten") return Promise.resolve();
+              if (cmd === "plugin:window|is_maximized") return Promise.resolve(false);
+              if (cmd === "plugin:window|is_fullscreen") return Promise.resolve(false);
+              return Promise.resolve(null);
+            }
+            return fetch("/_tauri/invoke", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ cmd: cmd, args: args || {} })
+            }).then(function(r) { return r.json(); }).then(function(d) {
+              if (d && typeof d === "object" && "__err" in d) throw d.__err;
+              return d;
+            });
+          }
+        };
+      }
       try {
         if (localStorage.getItem("hghub_theme") === "light") document.documentElement.classList.add("theme-light");
       } catch (e) {}

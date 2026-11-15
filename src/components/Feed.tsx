@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { api, cover, fmt, fmtTime, isMobile } from "../api";
+import { api, cover, fmt, fmtTime, isMobile, isWebProxy } from "../api";
 import type { Detail, Episode, Post, VideoCard } from "../types";
 import { useStore } from "../store";
 import { Avatar, Img, Sheet } from "./ui";
@@ -1131,7 +1131,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     <IExpand size={26} className="hg-ink hg-ov-shadow" />
                     <span className="text-[10.5px] hg-ink-2 hg-ov-shadow">全屏</span>
                   </button>
-                  {hasVideo && (
+                  {hasVideo && !isWebProxy && (
                     <button onClick={saveToCloud} className="flex flex-col items-center gap-1 pressable" aria-label="存云盘">
                       <IDownload size={25} className={dlPct !== null ? "text-primary hg-ov-shadow" : "hg-ink hg-ov-shadow"} />
                       <span className="text-[10.5px] hg-ink-2 hg-ov-shadow tabular-nums">
@@ -1185,7 +1185,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                   </>
                 )}
 
-                {hasVideo && (
+                {hasVideo && !isWebProxy && (
                   <button onClick={saveToCloud} className="flex flex-col items-center gap-1 pressable">
                     <IDownload size={25} className={dlPct !== null ? "text-primary tsh" : "text-white tsh"} />
                     <span className="text-[10.5px] text-white/90 tabular-nums">
